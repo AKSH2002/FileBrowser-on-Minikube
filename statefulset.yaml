@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: filebrowser
+  namespace: filebrowser
+spec:
+  serviceName: filebrowser-headless
+  replicas: 3
+  selector:
+    matchLabels:
+      app: filebrowser
+  template:
+    metadata:
+      labels:
+        app: filebrowser
+    spec:
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        fsGroup: 0
+      initContainers:
+        # Initialize database and create admin user for each pod
+        - name: setup-db
+          image: filebrowser/filebrowser:latest
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              echo "Starting FileBrowser setup for pod $HOSTNAME..."
+              
+              # Each pod gets its own database file
+              if [ ! -f /database/database.db ]; then
+                echo "Database not found. Running config init..."
+                filebrowser config init --database=/database/database.db
+                
+                echo "Creating admin user with credentials from Secret..."
+                filebrowser users add $FB_USERNAME $FB_PASSWORD --perm.admin --database=/database/database.db
+                
+                echo "Setup complete for $HOSTNAME!"
+              else
+                echo "Database already exists for $HOSTNAME, skipping initialization"
+              fi
+          volumeMounts:
+            - name: db-storage
+              mountPath: /database
+          env:
+            - name: FB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: filebrowser-secret
+                  key: username
+            - name: FB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: filebrowser-secret
+                  key: password
+      containers:
+        - name: filebrowser
+          image: filebrowser/filebrowser:latest
+          envFrom:
+            - configMapRef:
+                name: filebrowser-config
+          volumeMounts:
+            - name: db-storage
+              mountPath: /database
+            - name: file-storage
+              mountPath: /srv
+      volumes:
+        - name: file-storage
+          persistentVolumeClaim:
+            claimName: filebrowser-files-pvc
+  volumeClaimTemplates:
+    # Each pod gets its own database volume (db-storage-0, db-storage-1, db-storage-2)
+    - metadata:
+        name: db-storage
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
